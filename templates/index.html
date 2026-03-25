@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI实时语音转录</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+        }
+        .card {
+            background: white;
+            border-radius: 20px;
+            overflow: hidden;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        }
+        .header {
+            background: linear-gradient(135deg, #4CAF50 0%, #45a049 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        .header h1 { font-size: 28px; margin-bottom: 10px; }
+        .controls {
+            padding: 30px;
+            text-align: center;
+            background: #f8f9fa;
+        }
+        button {
+            padding: 12px 30px;
+            font-size: 16px;
+            margin: 0 10px;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        #startBtn {
+            background: #4CAF50;
+            color: white;
+        }
+        #stopBtn {
+            background: #f44336;
+            color: white;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .status {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 10px;
+            background: white;
+            display: inline-block;
+        }
+        .recording {
+            color: #f44336;
+            animation: pulse 1s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .transcript-section {
+            padding: 30px;
+        }
+        .transcript-box {
+            background: #f8f9fa;
+            border-radius: 15px;
+            padding: 20px;
+            min-height: 300px;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .transcript-item {
+            background: white;
+            padding: 10px;
+            margin-bottom: 10px;
+            border-radius: 8px;
+            border-left: 4px solid #4CAF50;
+            animation: slideIn 0.3s ease;
+        }
+        @keyframes slideIn {
+            from {
+                opacity: 0;
+                transform: translateX(-20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateX(0);
+            }
+        }
+        .timestamp {
+            color: #999;
+            font-size: 12px;
+            margin-right: 10px;
+        }
+        .text {
+            color: #333;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <div class="header">
+                <h1>🎤 AI实时语音转录</h1>
+                <p>基于 OpenAI Whisper 的实时语音识别</p>
+            </div>
+            <div class="controls">
+                <button id="startBtn" onclick="startRecording()">🎙️ 开始录音</button>
+                <button id="stopBtn" onclick="stopRecording()" disabled>⏹️ 停止录音</button>
+                <div class="status" id="status">⚪ 未开始</div>
+            </div>
+            <div class="transcript-section">
+                <h3>📝 实时转录结果：</h3>
+                <div class="transcript-box" id="transcriptBox">
+                    <div style="color: #999; text-align: center; padding: 40px;">
+                        点击"开始录音"并说话，转录结果将实时显示在这里
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <script>
+    // 连接服务器
+    const socket = io();
+    let mediaRecorder = null;
+    let audioStream = null;
+    let audioChunks = [];
+
+    // 连接成功
+    socket.on('connect', () => {
+        console.log('✅ 已连接到服务器');
+        showMessage('连接成功', 'success');
+    });
+
+    // 接收转录结果
+    socket.on('transcript', (data) => {
+        console.log('收到转录:', data);
+        addTranscript(data.text, data.timestamp);
+    });
+
+    // 录音开始确认
+    socket.on('recording_started', (data) => {
+        console.log('录音已开始');
+        updateUIForRecording(true);
+    });
+
+    // 录音停止确认
+    socket.on('recording_stopped', (data) => {
+        console.log('录音已停止');
+        updateUIForRecording(false);
+    });
+
+    // 错误处理
+    socket.on('error', (data) => {
+        console.error('服务器错误:', data);
+        showError(data.message);
+    });
+
+    function addTranscript(text, timestamp) {
+        const box = document.getElementById('transcriptBox');
+
+        // 移除空状态提示
+        const emptyState = box.querySelector('.empty-state');
+        if (emptyState) {
+            box.innerHTML = '';
+        }
+
+        const div = document.createElement('div');
+        div.className = 'transcript-item';
+        div.innerHTML = `
+            <span class="timestamp">[${timestamp || getCurrentTime()}]</span>
+            <span class="text">${escapeHtml(text)}</span>
+        `;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+
+        // 限制显示条数，保持性能
+        while (box.children.length > 50) {
+            box.removeChild(box.firstChild);
+        }
+    }
+
+    function getCurrentTime() {
+        const now = new Date();
+        return `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    function showMessage(msg, type) {
+        const box = document.getElementById('transcriptBox');
+        const msgDiv = document.createElement('div');
+        msgDiv.className = `error-message`;
+        msgDiv.style.background = type === 'success' ? '#e8f5e9' : '#ffebee';
+        msgDiv.style.color = type === 'success' ? '#2e7d32' : '#c62828';
+        msgDiv.textContent = msg;
+        box.insertBefore(msgDiv, box.firstChild);
+        setTimeout(() => msgDiv.remove(), 3000);
+    }
+
+    function showError(msg) {
+        showMessage(msg, 'error');
+    }
+
+    function updateUIForRecording(isRecording) {
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const statusDiv = document.getElementById('status');
+
+        if (isRecording) {
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+            statusDiv.innerHTML = '🔴 录音中...';
+            statusDiv.className = 'status status-recording';
+        } else {
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+            statusDiv.innerHTML = '⚪ 录音已停止';
+            statusDiv.className = 'status';
+        }
+    }
+
+    async function startRecording() {
+        try {
+            console.log('请求麦克风权限...');
+            // 获取麦克风权限
+            audioStream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
+
+            console.log('麦克风权限已获取，创建MediaRecorder...');
+
+            // 创建MediaRecorder
+            mediaRecorder = new MediaRecorder(audioStream);
+            audioChunks = [];
+
+            // 设置数据可用回调
+            mediaRecorder.ondataavailable = (event) => {
+                if (event.data.size > 0) {
+                    console.log(`收到音频数据块: ${event.data.size} 字节`);
+                    audioChunks.push(event.data);
+
+                    // 立即发送音频数据
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const arrayBuffer = reader.result;
+                        console.log(`发送音频数据到服务器: ${arrayBuffer.byteLength} 字节`);
+                        socket.emit('audio_data', arrayBuffer);
+                    };
+                    reader.readAsArrayBuffer(event.data);
+                }
+            };
+
+            // 开始录音，每秒发送一次数据
+            mediaRecorder.start(1000);
+            console.log('MediaRecorder已启动');
+
+            // 通知服务器开始录音
+            socket.emit('start_recording');
+
+        } catch (err) {
+            console.error('麦克风权限错误:', err);
+            alert('无法访问麦克风，请检查权限设置：\n' + err.message);
+        }
+    }
+
+    function stopRecording() {
+        console.log('停止录音...');
+
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+            console.log('MediaRecorder已停止');
+        }
+
+        if (audioStream) {
+            audioStream.getTracks().forEach(track => {
+                track.stop();
+                console.log('音频轨道已停止');
+            });
+            audioStream = null;
+        }
+
+        // 通知服务器停止录音
+        socket.emit('stop_recording');
+    }
+
+    // 页面关闭时清理资源
+    window.addEventListener('beforeunload', () => {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+        }
+        if (audioStream) {
+            audioStream.getTracks().forEach(track => track.stop());
+        }
+        if (socket) {
+            socket.emit('stop_recording');
+        }
+    });
+</script>
+</body>
+</html>
